@@ -1,0 +1,508 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head><base href="https://d16ilfvy4mv02r.cloudfront.net/workspaces/2eCNO6nKa4MYFONF9G4C5nOfl7pjD82F/70daf492-2843-4c14-a567-9ba9ab1b0b48/files/">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kart Racer 🏎️</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Segoe UI', sans-serif;
+    color: #fff;
+    overflow: hidden;
+  }
+  #gameWrapper {
+    position: relative;
+  }
+  canvas {
+    border: 3px solid #e94560;
+    border-radius: 8px;
+    display: block;
+    box-shadow: 0 0 30px rgba(233,69,96,0.4);
+  }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    padding: 8px 4px;
+    font-size: 14px;
+    font-weight: bold;
+  }
+  #hud span { color: #f5c518; }
+  #hud .label { color: #aaa; font-weight: normal; }
+  #overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0,0,0,0.78);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    z-index: 10;
+  }
+  #overlay h1 { font-size: 2.4em; color: #e94560; margin-bottom: 8px; letter-spacing: 2px; }
+  #overlay p  { color: #ccc; margin-bottom: 6px; font-size: 0.95em; }
+  #overlay .keys { color: #f5c518; margin-bottom: 22px; font-size: 0.9em; }
+  #startBtn {
+    padding: 12px 40px;
+    background: #e94560;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    font-size: 1.1em;
+    cursor: pointer;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transition: background 0.2s;
+  }
+  #startBtn:hover { background: #c73652; }
+  #controls { margin-top: 10px; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+<div id="gameWrapper">
+  <div id="hud">
+    <div><span class="label">LAP </span><span id="lapDisplay">1 / 3</span></div>
+    <div><span class="label">TIME </span><span id="timeDisplay">0.00s</span></div>
+    <div><span class="label">BEST </span><span id="bestDisplay">--</span></div>
+    <div><span class="label">SPEED </span><span id="speedDisplay">0</span></div>
+  </div>
+  <canvas id="c" width="700" height="560"></canvas>
+  <div id="overlay">
+    <h1>🏎️ KART RACER</h1>
+    <p>Complete 3 laps as fast as you can!</p>
+    <p class="keys">⬆ Accelerate &nbsp;|&nbsp; ⬇ Brake/Reverse &nbsp;|&nbsp; ⬅ ➡ Steer</p>
+    <p class="keys">Stay on the track — grass slows you down!</p>
+    <button id="startBtn">START RACE</button>
+  </div>
+  <div id="controls">Arrow Keys to drive</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// ─── Track Definition ───────────────────────────────────────────────────────
+// Outer and inner boundary polygons (convex-ish oval circuit)
+const TRACK_OUTER = [
+  {x:60,  y:60},  {x:640, y:60},  {x:660, y:80},
+  {x:670, y:200}, {x:660, y:320}, {x:600, y:420},
+  {x:480, y:490}, {x:220, y:490}, {x:100, y:420},
+  {x:40,  y:320}, {x:30,  y:180}, {x:40,  y:80}
+];
+const TRACK_INNER = [
+  {x:160, y:155}, {x:540, y:155}, {x:570, y:175},
+  {x:575, y:260}, {x:560, y:360}, {x:490, y:400},
+  {x:210, y:400}, {x:140, y:360}, {x:125, y:260},
+  {x:130, y:175}
+];
+
+// Centerline waypoints for lap counting & AI
+const WAYPOINTS = [
+  {x:350, y:108}, {x:550, y:108}, {x:620, y:200},
+  {x:615, y:310}, {x:530, y:445}, {x:350, y:445},
+  {x:170, y:445}, {x:85,  y:310}, {x:82,  y:195},
+  {x:155, y:108}
+];
+
+// Start/finish line
+const FINISH = { x1:350, y1:60, x2:350, y2:155 };
+
+function ptInPoly(px, py, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length-1; i < poly.length; j = i++) {
+    const xi=poly[i].x, yi=poly[i].y, xj=poly[j].x, yj=poly[j].y;
+    if (((yi>py)!==(yj>py)) && (px < (xj-xi)*(py-yi)/(yj-yi)+xi)) inside = !inside;
+  }
+  return inside;
+}
+
+function onTrack(x, y) {
+  return ptInPoly(x, y, TRACK_OUTER) && !ptInPoly(x, y, TRACK_INNER);
+}
+
+// ─── Kart Class ──────────────────────────────────────────────────────────────
+class Kart {
+  constructor(x, y, angle, color, isPlayer) {
+    this.x = x; this.y = y;
+    this.angle = angle;
+    this.speed = 0;
+    this.color = color;
+    this.isPlayer = isPlayer;
+    this.width = 18; this.height = 28;
+    this.lap = 1;
+    this.nextWP = 0;
+    this.lapTime = 0;
+    this.bestLap = Infinity;
+    this.totalTime = 0;
+    this.finished = false;
+    this.checkpointCrossed = false;
+    this.prevX = x; this.prevY = y;
+  }
+
+  get onGrass() { return !onTrack(this.x, this.y); }
+
+  update(dt, keys) {
+    const maxSpd = this.onGrass ? 90 : 220;
+    const accel  = this.onGrass ? 60 : 200;
+    const brake  = 220;
+    const turnSpd = 2.8;
+    const drag   = this.onGrass ? 0.94 : 0.97;
+
+    if (this.isPlayer) {
+      if (keys['ArrowUp'])   this.speed = Math.min(this.speed + accel*dt, maxSpd);
+      if (keys['ArrowDown']) this.speed = Math.max(this.speed - brake*dt, -60);
+      if (keys['ArrowLeft'])  this.angle -= turnSpd * dt * (this.speed/maxSpd||0.1);
+      if (keys['ArrowRight']) this.angle += turnSpd * dt * (this.speed/maxSpd||0.1);
+    }
+
+    this.speed *= drag;
+    if (Math.abs(this.speed) < 0.5) this.speed = 0;
+
+    this.prevX = this.x; this.prevY = this.y;
+    this.x += Math.sin(this.angle) * this.speed * dt;
+    this.y -= Math.cos(this.angle) * this.speed * dt;
+
+    // Boundary bounce
+    if (!ptInPoly(this.x, this.y, TRACK_OUTER)) {
+      this.x = this.prevX; this.y = this.prevY;
+      this.speed *= -0.3;
+    }
+    if (ptInPoly(this.x, this.y, TRACK_INNER)) {
+      this.x = this.prevX; this.y = this.prevY;
+      this.speed *= -0.3;
+    }
+
+    this.lapTime += dt;
+    this.totalTime += dt;
+
+    // Waypoint tracking
+    const wp = WAYPOINTS[this.nextWP];
+    const dx = this.x - wp.x, dy = this.y - wp.y;
+    if (dx*dx + dy*dy < 55*55) {
+      this.nextWP = (this.nextWP + 1) % WAYPOINTS.length;
+    }
+
+    // Finish line crossing (simple segment check)
+    if (this.nextWP === 0 || this.nextWP === WAYPOINTS.length-1) {
+      if (this.crossedFinish()) {
+        if (this.nextWP === 0) { // completed a lap
+          if (this.lapTime < this.bestLap) this.bestLap = this.lapTime;
+          this.lapTime = 0;
+          if (this.lap < 3) this.lap++;
+          else this.finished = true;
+        }
+      }
+    }
+  }
+
+  crossedFinish() {
+    // Detect if kart crossed the vertical finish line segment
+    const crossed = (this.prevX < FINISH.x1) !== (this.x < FINISH.x1);
+    const inRange = this.y > FINISH.y1 && this.y < FINISH.y2;
+    return crossed && inRange;
+  }
+
+  draw(ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(2, 3, 10, 15, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Body
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.roundRect(-9, -14, 18, 28, 4);
+    ctx.fill();
+
+    // Cockpit
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.beginPath();
+    ctx.ellipse(0, -3, 5, 8, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Wheels
+    ctx.fillStyle = '#222';
+    [[-10,-10],[-10,6],[10,-10],[10,6]].forEach(([wx,wy])=>{
+      ctx.fillRect(wx-3, wy-4, 6, 8);
+    });
+
+    // Front indicator
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(0, -14, 3, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+// ─── Simple AI ───────────────────────────────────────────────────────────────
+class AIKart extends Kart {
+  constructor(x, y, angle, color) {
+    super(x, y, angle, color, false);
+    this.aiSpeed = 150 + Math.random()*30;
+  }
+
+  update(dt) {
+    const wp = WAYPOINTS[this.nextWP];
+    const dx = wp.x - this.x, dy = wp.y - this.y;
+    const targetAngle = Math.atan2(dx, -dy);
+
+    let da = targetAngle - this.angle;
+    while (da > Math.PI) da -= Math.PI*2;
+    while (da < -Math.PI) da += Math.PI*2;
+
+    this.angle += da * 3 * dt;
+    const maxS = this.onGrass ? 80 : this.aiSpeed;
+    this.speed += (maxS - this.speed) * 2 * dt;
+    this.speed = Math.min(this.speed, maxS);
+
+    this.prevX = this.x; this.prevY = this.y;
+    this.x += Math.sin(this.angle) * this.speed * dt;
+    this.y -= Math.cos(this.angle) * this.speed * dt;
+
+    if (!ptInPoly(this.x, this.y, TRACK_OUTER) || ptInPoly(this.x, this.y, TRACK_INNER)) {
+      this.x = this.prevX; this.y = this.prevY;
+      this.speed *= 0.5;
+    }
+
+    this.lapTime += dt;
+    this.totalTime += dt;
+
+    const wpd = WAYPOINTS[this.nextWP];
+    const dxx = this.x - wpd.x, dyy = this.y - wpd.y;
+    if (dxx*dxx + dyy*dyy < 55*55) {
+      if (this.nextWP === WAYPOINTS.length - 1) {
+        if (this.lapTime < this.bestLap) this.bestLap = this.lapTime;
+        this.lapTime = 0;
+        if (this.lap < 3) this.lap++;
+        else this.finished = true;
+      }
+      this.nextWP = (this.nextWP + 1) % WAYPOINTS.length;
+    }
+  }
+}
+
+// ─── Game State ──────────────────────────────────────────────────────────────
+let player, aiKarts, keys, state, countdown, countdownTimer, raceTime, finishMsg;
+
+function initGame() {
+  keys = {};
+  state = 'countdown';
+  countdown = 3;
+  countdownTimer = 0;
+  raceTime = 0;
+  finishMsg = '';
+
+  player = new Kart(330, 108, 0, '#e94560', true);
+  aiKarts = [
+    new AIKart(350, 108, 0, '#4fc3f7'),
+    new AIKart(370, 108, 0, '#a5d6a7'),
+  ];
+  aiKarts[0].aiSpeed = 155;
+  aiKarts[1].aiSpeed = 145;
+}
+
+// ─── Drawing ─────────────────────────────────────────────────────────────────
+function drawTrack() {
+  // Grass background
+  ctx.fillStyle = '#3a7d44';
+  ctx.fillRect(0, 0, W, H);
+
+  // Grass texture dots
+  ctx.fillStyle = 'rgba(255,255,255,0.03)';
+  for (let i=0; i<400; i++) {
+    ctx.fillRect((i*37)%W, (i*53)%H, 2, 2);
+  }
+
+  // Asphalt
+  ctx.fillStyle = '#555';
+  ctx.beginPath();
+  TRACK_OUTER.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner grass
+  ctx.fillStyle = '#3a7d44';
+  ctx.beginPath();
+  TRACK_INNER.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath();
+  ctx.fill();
+
+  // Track border (outer)
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([16,10]);
+  ctx.beginPath();
+  TRACK_OUTER.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath();
+  ctx.stroke();
+
+  // Track border (inner)
+  ctx.beginPath();
+  TRACK_INNER.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Center dashed line
+  ctx.strokeStyle = 'rgba(255,255,180,0.35)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([12,16]);
+  ctx.beginPath();
+  WAYPOINTS.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Finish line
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(FINISH.x1, FINISH.y1);
+  ctx.lineTo(FINISH.x2, FINISH.y2);
+  ctx.stroke();
+  // Checkered pattern on finish
+  for (let seg=0; seg<8; seg++) {
+    const ty = FINISH.y1 + (FINISH.y2-FINISH.y1)/8*seg;
+    ctx.fillStyle = seg%2===0 ? '#fff' : '#000';
+    ctx.fillRect(FINISH.x1-6, ty, 12, (FINISH.y2-FINISH.y1)/8);
+  }
+
+  // Rumble strips (corner indicators)
+  const strips = [{x:80,y:90,w:80,h:14},{x:580,y:90,w:80,h:14},{x:60,y:280,w:14,h:80},{x:650,y:280,w:14,h:80}];
+  strips.forEach(s=>{
+    for (let k=0; k<6; k++) {
+      ctx.fillStyle = k%2===0 ? '#e94560' : '#fff';
+      ctx.fillRect(s.x + (s.w>s.h?k*(s.w/6):0), s.y + (s.h>s.w?k*(s.h/6):0), s.w>s.h?s.w/6:s.w, s.h>s.w?s.h/6:s.h);
+    }
+  });
+}
+
+function drawHUD() {
+  document.getElementById('lapDisplay').textContent = `${Math.min(player.lap,3)} / 3`;
+  document.getElementById('timeDisplay').textContent = raceTime.toFixed(2) + 's';
+  document.getElementById('bestDisplay').textContent = player.bestLap === Infinity ? '--' : player.bestLap.toFixed(2)+'s';
+  document.getElementById('speedDisplay').textContent = Math.abs(Math.round(player.speed * 0.36)) + ' km/h';
+}
+
+function drawCountdown() {
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(0,0,W,H);
+  ctx.font = 'bold 90px Segoe UI';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f5c518';
+  ctx.shadowColor = '#000';
+  ctx.shadowBlur = 20;
+  ctx.fillText(countdown > 0 ? countdown : 'GO!', W/2, H/2+30);
+  ctx.shadowBlur = 0;
+}
+
+function drawPosition() {
+  // Rough position (by lap then waypoint)
+  const allKarts = [player, ...aiKarts];
+  const scored = allKarts.map(k=>({kart:k, score: k.lap*100 + k.nextWP}));
+  scored.sort((a,b)=>b.score-a.score);
+  const pos = scored.findIndex(s=>s.kart===player) + 1;
+  const labels = ['1ST','2ND','3RD'];
+  ctx.font = 'bold 22px Segoe UI';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = pos===1?'#f5c518':'#fff';
+  ctx.fillText(labels[pos-1]??`${pos}TH`, 14, H-14);
+}
+
+function drawFinish() {
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 56px Segoe UI';
+  ctx.fillStyle = '#f5c518';
+  ctx.fillText('🏁 FINISHED!', W/2, H/2-40);
+  ctx.font = '24px Segoe UI';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(finishMsg, W/2, H/2+10);
+  ctx.font = '18px Segoe UI';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText('Press R to restart', W/2, H/2+50);
+}
+
+// ─── Main Loop ───────────────────────────────────────────────────────────────
+let last = 0;
+function loop(ts) {
+  const dt = Math.min((ts - last)/1000, 0.05);
+  last = ts;
+
+  ctx.clearRect(0,0,W,H);
+  drawTrack();
+
+  if (state === 'countdown') {
+    countdownTimer += dt;
+    if (countdownTimer >= 1) { countdownTimer=0; countdown--; }
+    if (countdown <= 0) { state='racing'; countdown=0; }
+    aiKarts.forEach(k=>k.draw(ctx));
+    player.draw(ctx);
+    drawCountdown();
+
+  } else if (state === 'racing') {
+    raceTime += dt;
+    player.update(dt, keys);
+    aiKarts.forEach(k=>k.update(dt));
+
+    aiKarts.forEach(k=>k.draw(ctx));
+    player.draw(ctx);
+    drawPosition();
+
+    if (player.finished) {
+      state = 'finished';
+      const pos = [player,...aiKarts].filter(k=>k.finished).length;
+      finishMsg = `Total Time: ${raceTime.toFixed(2)}s  |  Best Lap: ${player.bestLap.toFixed(2)}s  |  Position: ${pos===1?'🥇 1st':pos===2?'🥈 2nd':'🥉 3rd'}`;
+    }
+
+  } else if (state === 'finished') {
+    aiKarts.forEach(k=>{ if(!k.finished) k.update(dt); });
+    aiKarts.forEach(k=>k.draw(ctx));
+    player.draw(ctx);
+    drawFinish();
+  }
+
+  drawHUD();
+  requestAnimationFrame(loop);
+}
+
+// ─── Input ───────────────────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === 'r' || e.key === 'R') {
+    if (state === 'finished') initGame();
+  }
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ─── Start ───────────────────────────────────────────────────────────────────
+document.getElementById('startBtn').addEventListener('click', () => {
+  document.getElementById('overlay').style.display = 'none';
+  initGame();
+  requestAnimationFrame(ts => { last = ts; loop(ts); });
+});
+</script>
+</body>
+</html>
+</invoke>
